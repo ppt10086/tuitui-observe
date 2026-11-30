@@ -21,6 +21,93 @@
     return out;
   }
 
+  function extractPackedString(src, key) {
+    const needle = '"' + key + '": "';
+    const start = src.indexOf(needle);
+    if (start < 0) return null;
+    let i = start + needle.length;
+    let body = "";
+    let esc = false;
+    for (; i < src.length; i++) {
+      const ch = src[i];
+      if (esc) {
+        body += ch;
+        esc = false;
+        continue;
+      }
+      if (ch === "\\") {
+        body += ch;
+        esc = true;
+        continue;
+      }
+      if (ch === '"') {
+        let s = '"';
+        for (let j = 0; j < body.length; j++) {
+          const c = body[j];
+          if (c === "\n") s += "\\n";
+          else if (c === "\r") s += "\\r";
+          else if (c === "\t") s += "\\t";
+          else if (c.charCodeAt(0) < 32) {
+            const h = c.charCodeAt(0).toString(16).padStart(4, "0");
+            s += "\\u" + h;
+          } else s += c;
+        }
+        s += '"';
+        return JSON.parse(s);
+      }
+      body += ch;
+    }
+    return null;
+  }
+
+    function fetchHookSource() {
+    return (
+      "(function(){" +
+      "const files=window.__PACKED_FILES__||{};" +
+      "function norm(u){try{const url=new URL(u,location.href);let path=decodeURIComponent(url.pathname);" +
+      "while(path.charAt(0)==='/')path=path.slice(1);" +
+      "if(files[path])return path;" +
+      "const keys=Object.keys(files);" +
+      "for(const k of keys){if(path===k||path.endsWith('/'+k)||path.endsWith(k))return k;}" +
+      "const base=path.split('/').slice(-2).join('/');" +
+      "if(files[base])return base;}catch(e){}return null;}" +
+      "function blobFor(k){const v=files[k];const mime=k.endsWith('.json')?'application/json':'text/plain';return new Blob([v],{type:mime+';charset=utf-8'});}" +
+      "const orig=window.fetch.bind(window);" +
+      "window.fetch=function(input,init){const raw=(typeof input==='string')?input:(input&&input.url);const k=raw?norm(raw):null;" +
+      "if(k&&files[k]!==undefined)return Promise.resolve(new Response(blobFor(k)));return orig(input,init);};" +
+      "})();"
+    );
+  }
+
+  function repairHtml(html) {
+    if (typeof html !== "string") return html;
+    const scores = extractPackedString(html, "data/scores.json");
+    const life = extractPackedString(html, "data/life.json");
+    if (typeof scores !== "string" || typeof life !== "string") return html;
+    try {
+      JSON.parse(scores);
+      JSON.parse(life);
+    } catch (e) {
+      return html;
+    }
+    const dumped = JSON.stringify({
+      "data/scores.json": scores,
+      "data/life.json": life
+    }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+    const shim =
+      "<script>window.__PACKED_FILES__=" +
+      dumped +
+      ";" +
+      fetchHookSource() +
+      "</script>\n";
+    const m = html.match(/<head[^>]*>/i);
+    if (m) {
+      const at = html.indexOf(m[0]) + m[0].length;
+      return html.slice(0, at) + "\n" + shim + html.slice(at);
+    }
+    return shim + html;
+  }
+
   async function deriveKey(password, salt) {
     const enc = new TextEncoder();
     const base = await crypto.subtle.importKey(
@@ -50,7 +137,7 @@
     const key = await deriveKey(password, salt);
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, key, ct);
     const text = new TextDecoder().decode(plain);
-    const html = JSON.parse(text).html;
+    const html = repairHtml(JSON.parse(text).html);
     if (typeof html !== "string" || html.indexOf("<") === -1) throw new Error("html");
     sessionStorage.setItem("tuitui-observe-unlocked", "1");
     document.open();
@@ -58,21 +145,22 @@
     document.close();
   }
 
-  form.addEventListener("submit", async function (e) {
-    e.preventDefault();
-    err.hidden = true;
-    const password = input.value;
-    if (!password) {
-      input.focus();
-      return;
-    }
-    btn.disabled = true;
-    try {
-      await unlock(password);
-    } catch (ex) {
-      showErr();
-    }
-  });
-
-  input.focus();
+  if (form) {
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      err.hidden = true;
+      const password = input.value;
+      if (!password) {
+        input.focus();
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await unlock(password);
+      } catch (ex) {
+        showErr();
+      }
+    });
+    input.focus();
+  }
 })();
